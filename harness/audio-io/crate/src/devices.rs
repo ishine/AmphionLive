@@ -91,6 +91,7 @@ pub struct OpenOutput {
     pub channels: usize,
     sink: Option<OutputSink>,
     tap: Option<HeapCons<f32>>,
+    reference: Option<HeapCons<f32>>,
 }
 
 impl OpenOutput {
@@ -102,12 +103,17 @@ impl OpenOutput {
             channels,
             sink: Some(sink),
             tap: None,
+            reference: None,
         }
     }
 
     /// What the device actually played (first channel), when opened for recording.
     pub fn take_tap(&mut self) -> Option<HeapCons<f32>> {
         self.tap.take()
+    }
+
+    pub fn take_reference(&mut self) -> Option<HeapCons<f32>> {
+        self.reference.take()
     }
 
     pub fn take_sink(&mut self) -> OutputSink {
@@ -167,6 +173,16 @@ impl OutputSink {
     }
 
     /// Frames waiting for the device, so a producer can pace itself instead of overflowing.
+    pub fn delay_ms(&self) -> f64 {
+        let samples = self.producer.occupied_len()
+            + if self.producer.is_empty() {
+                self.prime_samples
+            } else {
+                0
+            };
+        samples as f64 * 1000.0 / (self.channels as f64 * self.sample_rate as f64)
+    }
+
     pub fn queued_frames(&self) -> usize {
         self.producer.occupied_len() / self.channels
     }
@@ -304,9 +320,16 @@ pub fn open_output(
     } else {
         (None, None)
     };
+    let (reference_tx, reference_rx) = if shared.settings.reference == "callback" {
+        let (tx, rx) = HeapRb::new(sample_rate as usize).split();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     let callback_sink = TappedSource {
         source,
         tap,
+        reference: reference_tx,
         channels,
     };
     let mut config = supported.config();
@@ -360,6 +383,7 @@ pub fn open_output(
         channels,
         sink: Some(sink),
         tap: recorded,
+        reference: reference_rx,
     })
 }
 
@@ -407,9 +431,15 @@ where
     device
         .build_input_stream::<T, _, _>(
             *config,
-            move |data, info: &cpal::InputCallbackInfo| {
-                let timestamp = info.timestamp();
-                shared.record_input_latency(timestamp.callback.duration_since(timestamp.capture));
+            move |data, info| {
+                let stamp = info.timestamp();
+                shared.input_latency_us.store(
+                    stamp
+                        .callback
+                        .checked_duration_since(stamp.capture)
+                        .map_or(u64::MAX, |d| d.as_micros().min(500_000) as u64),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 for frame in data.chunks_exact(channels) {
                     let mono =
                         frame.iter().copied().map(f32::from_sample).sum::<f32>() / channels as f32;
@@ -430,15 +460,23 @@ where
 struct TappedSource {
     source: OutputSource,
     tap: Option<HeapProd<f32>>,
+    reference: Option<HeapProd<f32>>,
     channels: usize,
 }
 
 impl TappedSource {
-    fn fill(&mut self, output: &mut [f32], suppressed: bool) {
+    fn fill(&mut self, output: &mut [f32], suppressed: bool) -> usize {
         self.source.fill(output, suppressed);
         if let Some(tap) = self.tap.as_mut() {
             // Never blocks; a recorder that falls a second behind loses audio.
             tap.push_iter(output.iter().step_by(self.channels).copied());
+        }
+        if let Some(reference) = self.reference.as_mut() {
+            let frames = output.len() / self.channels;
+            let written = reference.push_iter(output.iter().step_by(self.channels).copied());
+            frames - written
+        } else {
+            0
         }
     }
 }
@@ -457,12 +495,21 @@ where
     device
         .build_output_stream::<T, _, _>(
             *config,
-            move |data, info: &cpal::OutputCallbackInfo| {
-                let timestamp = info.timestamp();
-                shared.record_output_latency(timestamp.playback.duration_since(timestamp.callback));
+            move |data, info| {
+                let stamp = info.timestamp();
+                shared.output_latency_us.store(
+                    stamp
+                        .playback
+                        .checked_duration_since(stamp.callback)
+                        .map_or(u64::MAX, |d| d.as_micros().min(500_000) as u64),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 // Grows once to the device period, then is reused.
                 period.resize(data.len(), 0.0);
-                source.fill(&mut period, shared.speaker_suppressed());
+                let dropped = source.fill(&mut period, shared.speaker_suppressed());
+                shared
+                    .reference_dropped
+                    .fetch_add(dropped as u64, std::sync::atomic::Ordering::Relaxed);
                 for (destination, sample) in data.iter_mut().zip(&period) {
                     *destination = T::from_sample(*sample);
                 }
@@ -592,5 +639,36 @@ mod tests {
         assert!(output.iter().all(|sample| *sample == 0.0));
         source.fill(&mut output, false);
         assert!(output.iter().all(|sample| *sample == 0.0));
+    }
+    #[test]
+    fn callback_reference_matches_priming_underflow_and_suppression() {
+        use ringbuf::traits::{Consumer, Split};
+        use ringbuf::HeapRb;
+        let (mut sink, source) = playout_queue(1000, 2);
+        let (reference, mut tap) = HeapRb::new(100).split();
+        let mut source = super::TappedSource {
+            source,
+            tap: None,
+            reference: Some(reference),
+            channels: 2,
+        };
+        sink.push_interleaved(&[0.5, 0.5, -0.25, -0.25]);
+        let mut output = [9.0; 128];
+        assert_eq!(source.fill(&mut output, false), 0);
+        let mut played = [9.0; 64];
+        assert_eq!(tap.pop_slice(&mut played), 64);
+        assert_eq!(
+            played.to_vec(),
+            output.iter().step_by(2).copied().collect::<Vec<_>>()
+        );
+        assert!(played[..60].iter().all(|s| *s == 0.0));
+        assert_eq!(&played[60..], &[0.5, -0.25, 0.0, 0.0]);
+        sink.push_interleaved(&[1.0; 128]);
+        assert_eq!(source.fill(&mut output, true), 0);
+        assert_eq!(tap.pop_slice(&mut played), 64);
+        assert!(played.iter().all(|s| *s == 0.0));
+        // A slow consumer cannot block the callback: overflow is counted.
+        source.fill(&mut output, false);
+        assert_eq!(source.fill(&mut output, false), 28);
     }
 }

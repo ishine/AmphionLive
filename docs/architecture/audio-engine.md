@@ -24,9 +24,9 @@ gain control), `opus`, `webrtc` (the peer connection) and `rubato` (resampling).
 `findAudioEngineBinary` takes the binary from the platform package installed as an
 optional dependency, `@amphionteam/livecode-voice-<platform>-<arch>`. With none it fails:
 "Could not find the audio engine binary for <platform>-<arch>. Reinstall the LiveCode
-package so npm adds <package>; in a LiveCode checkout, run pnpm audio:package." A locally
-built binary has no runtime override: `LIVECODE_AUDIO_BINARY` is read only by
-`pnpm audio:doctor`, and `audio.binaryPath` is accepted but never read.
+package so npm adds <package>; in a LiveCode checkout, run pnpm audio:package." The runtime also accepts
+`LIVECODE_AUDIO_BINARY` to select a test build without replacing the installed platform package.
+See [AEC diagnostics](../contributing/aec-validation.md) for recording and replay.
 
 ## Transports
 
@@ -55,6 +55,8 @@ crate/src/
   peer.rs        RTCPeerConnection, local track, non-trickle ICE, the oai-events data channel
   devices.rs     cpal enumeration, input and output streams, lock-free device queues
   audio.rs       the shared Sonora processor, the measured echo delay, levels and controls
+  aec.rs         shared DSP configuration, telemetry and bounded diagnostic writer
+  bin/aec_replay.rs  ordered offline replay with recorded timing hints
   capture.rs     device -> 48 kHz -> echo cancellation -> Opus -> RTP
   playout.rs     RTP -> Opus decode -> echo reference -> device
   raw.rs         raw PCM capture and paced playout for WebSocket frontends
@@ -82,7 +84,7 @@ The version is hard-coded in four places that change together
 | `applyAnswer` | `sdp` | `{id}`; needs an offer first |
 | `sendData` | `message` | `{id}`. WebRTC: sent on the `oai-events` data channel. Raw: only `{type: 'audio.play', audio}`, anything else is an error; a malformed chunk (invalid base64, odd byte length) is dropped and logged |
 | `openDevices` | `inputDeviceId?`, `outputDeviceId?`, `recordDir?`, `virtual?` | `{id}`, plus `clockEpochMs` when recording or virtual. Needs an offer first; replaces whatever devices were open |
-| `openRawDevices` | `inputSampleRate` and `outputSampleRate` (each 24000 when omitted), `inputDeviceId?`, `outputDeviceId?`, `virtual?`, `recordDir?` (honored only with `virtual`) | `{id}`, plus `clockEpochMs` when virtual. Needs no peer; replaces whatever devices were open |
+| `openRawDevices` | `inputSampleRate` and `outputSampleRate` (each 24000 when omitted), `inputDeviceId?`, `outputDeviceId?`, `virtual?`, `recordDir?` | `{id}`, plus `clockEpochMs` when recording or virtual. Needs no peer; replaces whatever devices were open |
 | `injectAudio` | `path` (a WAV file) | `{id, start, end}` in session seconds; virtual devices only |
 | `setAudioControls` | `microphoneMuted`, `speakerSuppressed` (both required) | `{id}` |
 | `inspectLevels` | | `{id, microphonePeak, speakerPeak}`, the peaks since the last call; or the first device or worker failure as an error |
@@ -93,6 +95,7 @@ The version is hard-coded in four places that change together
 | `transportState` | `state` | The peer connection or data channel changes state |
 | `transportData` | `message` | A data-channel message arrives (WebRTC), or the raw capture has a frame (`audio.input`) |
 | `transportError` | `message` | The transport failed |
+| `audio.aecStats` | native AEC metrics, delay hint, peaks, drop counts | Every 100 processed capture blocks; unavailable metrics are null |
 | `playback` | `state` (`started` or `ended`), `at` in session seconds, `truncated` on `ended` | Assistant speech starts or stops, while recording or on virtual devices |
 
 The client maps the first three events to `AudioTransportEvent`s (`state`, `data`,
@@ -114,8 +117,7 @@ converts a recorded track (s16le mono, 48 kHz) to 16 kHz mono 16-bit FLAC.
   queue's 500 ms). Speech sent faster than real time waits in the pipeline, so a long reply
   is never cut at the queue's capacity, and the echo canceller sees each block when it
   plays. A suppressed speaker drops all queued speech.
-- **Recording.** On real devices `openRawDevices` records nothing, so `/live record` with a
-  WebSocket frontend captures no audio; only virtual raw devices record.
+- **Recording.** Real and virtual raw devices honor `recordDir`, return `clockEpochMs` and emit playback events. Real devices also retain an ordered AEC diagnostic trace under `recordDir/aec` unless an explicit diagnostics directory is supplied.
 
 ## WebRTC pipeline
 

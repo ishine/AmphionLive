@@ -22,6 +22,27 @@ export interface AudioLevels {
   speakerPeak: number;
 }
 
+/** One second of AEC telemetry; null means the library did not report a metric. */
+export interface AecStats {
+  type: 'audio.aecStats';
+  at: number;
+  enabled: boolean;
+  delayHintMs: number;
+  delayMs: number | null;
+  delayMedianMs: number | null;
+  delayStandardDeviationMs: number | null;
+  echoReturnLoss: number | null;
+  echoReturnLossEnhancement: number | null;
+  divergentFilterFraction: number | null;
+  residualEchoLikelihood: number | null;
+  residualEchoLikelihoodRecentMax: number | null;
+  rawMicrophonePeak: number;
+  microphonePeak: number;
+  speakerPeak: number;
+  referenceDroppedSamples: number;
+  diagnosticDroppedEvents: number;
+}
+
 /**
  * Media transport the engine should use. The raw PCM modes open devices
  * directly and exchange `audio.input`/`audio.play` frames instead of tracks.
@@ -84,6 +105,7 @@ export class SidecarAudioEngine {
   private outputSampleRate = DEFAULT_OUTPUT_SAMPLE_RATE;
   private controls = {microphoneMuted: false, speakerSuppressed: false};
   private controlQueue: Promise<void> = Promise.resolve();
+  private aecStatsListeners: Array<(event: AecStats) => void> = [];
   private playbackListeners: Array<(event: PlaybackEvent) => void> = [];
   private clockEpochMs: number | undefined;
 
@@ -198,6 +220,15 @@ export class SidecarAudioEngine {
     return {
       dispose: () => {
         this.playbackListeners = this.playbackListeners.filter(candidate => candidate !== listener);
+      },
+    };
+  }
+
+  onAecStats(listener: (event: AecStats) => void): {dispose(): void} {
+    this.aecStatsListeners.push(listener);
+    return {
+      dispose: () => {
+        this.aecStatsListeners = this.aecStatsListeners.filter(candidate => candidate !== listener);
       },
     };
   }
@@ -323,6 +354,11 @@ export class SidecarAudioEngine {
       return;
     }
     if (!('type' in frame)) return;
+    if (frame.type === 'audio.aecStats') {
+      this.log(`[livecode:audio] ${JSON.stringify(frame)}`);
+      for (const listener of this.aecStatsListeners) listener(frame as unknown as AecStats);
+      return;
+    }
     if (frame.type === 'transportState' && typeof frame.state === 'string') {
       this.emitTransport({type: 'state', state: frame.state});
     } else if (frame.type === 'transportData') {
@@ -380,6 +416,7 @@ export async function encodeFlac(
 
 /** Resolves the prebuilt binary from the platform package installed as an optional dependency. */
 export function findAudioEngineBinary(): string {
+  if (process.env.LIVECODE_AUDIO_BINARY) return process.env.LIVECODE_AUDIO_BINARY;
   const packageName = `@amphionteam/livecode-voice-${process.platform}-${process.arch}`;
   try {
     const {binary} = require(`${packageName}/package.json`) as {

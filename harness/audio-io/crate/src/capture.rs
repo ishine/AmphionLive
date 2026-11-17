@@ -13,12 +13,12 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use webrtc::media::Sample;
 
-use crate::audio::{
-    AudioHealth, AudioShared, EchoDelay, PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE,
-};
+use crate::audio::{AudioHealth, AudioShared, PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE};
 use crate::devices::OpenInput;
+use crate::ipc::{AudioEvent, Outbound};
 use crate::peer::AudioSendHandle;
 use crate::recording::LiveRecording;
+use tokio::sync::mpsc::UnboundedSender;
 
 const OPUS_FRAME_SAMPLES: usize = PROCESSING_BLOCK_SAMPLES * 2;
 const OPUS_BITRATE: i32 = 32_000;
@@ -31,6 +31,8 @@ pub struct CaptureOptions {
     /// Run AEC, noise suppression, and gain control.
     pub processing: bool,
     pub recording: Option<LiveRecording>,
+    pub reference: Option<ReferenceCapture>,
+    pub events: UnboundedSender<Outbound>,
 }
 
 pub struct Capture {
@@ -105,6 +107,8 @@ fn run_capture(
     let CaptureOptions {
         processing,
         mut recording,
+        mut reference,
+        events,
     } = options;
     let mut converter = RateConverter::new(sample_rate)?;
     let mut source = VecDeque::new();
@@ -123,7 +127,6 @@ fn run_capture(
         .set_inband_fec(true)
         .context("could not enable Opus in-band FEC")?;
 
-    let mut echo_delay = EchoDelay::new();
     while !stop.load(Ordering::Relaxed) {
         if skip_stale_capture(&mut samples, &mut source, &mut at_48k, sample_rate).is_some() {
             converter = RateConverter::new(sample_rate)?;
@@ -133,6 +136,9 @@ fn run_capture(
         source.extend(read_buffer[..read].iter().copied());
         converter.process_available(&mut source, &mut at_48k)?;
 
+        if let Some(reference) = &mut reference {
+            reference.drain(&shared)?;
+        }
         while at_48k.len() >= PROCESSING_BLOCK_SAMPLES {
             for sample in &mut capture_block {
                 *sample = at_48k.pop_front().expect("block length checked");
@@ -140,17 +146,16 @@ fn run_capture(
             if !processing {
                 processed_block = capture_block;
             } else {
-                // This block's first sample waited behind everything still unprocessed.
-                let waited = capture_backlog(&samples, &source, &at_48k, sample_rate)
-                    + duration_of(PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE);
-                let mut processor = shared
-                    .processor
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("audio processor lock is poisoned"))?;
-                echo_delay.update(&mut processor, &shared, waited);
-                processor
-                    .process_capture_f32(&[&capture_block], &mut [&mut processed_block])
-                    .context("capture audio processing failed")?;
+                if let Some(stats) = shared.capture(
+                    &capture_block,
+                    &mut processed_block,
+                    (capture_backlog(&samples, &source, &at_48k, sample_rate)
+                        + duration_of(PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE))
+                    .as_secs_f64()
+                        * 1000.0,
+                )? {
+                    let _ = events.send(Outbound::Audio(AudioEvent::AecStats { stats }));
+                }
             }
             shared.observe_microphone(&processed_block);
             if let Some(active) = recording.as_mut() {
@@ -246,6 +251,45 @@ pub(crate) fn skip_stale_capture(
         lag.as_millis()
     );
     Some(lag)
+}
+
+/// Drains samples tapped after priming, underflow and speaker suppression.
+/// Processing stays on the worker, never in the device callback.
+pub struct ReferenceCapture {
+    samples: ringbuf::HeapCons<f32>,
+    converter: RateConverter,
+    source: VecDeque<f32>,
+    converted: VecDeque<f32>,
+}
+impl ReferenceCapture {
+    pub fn new(samples: ringbuf::HeapCons<f32>, rate: u32) -> Result<Self> {
+        Ok(Self {
+            samples,
+            converter: RateConverter::new(rate)?,
+            source: VecDeque::new(),
+            converted: VecDeque::new(),
+        })
+    }
+    pub fn drain(&mut self, shared: &AudioShared) -> Result<()> {
+        let mut read = [0.0; 2048];
+        loop {
+            let count = self.samples.pop_slice(&mut read);
+            if count == 0 {
+                break;
+            }
+            self.source.extend(&read[..count]);
+        }
+        self.converter
+            .process_available(&mut self.source, &mut self.converted)?;
+        while self.converted.len() >= PROCESSING_BLOCK_SAMPLES {
+            let mut block = [0.0; PROCESSING_BLOCK_SAMPLES];
+            for sample in &mut block {
+                *sample = self.converted.pop_front().unwrap();
+            }
+            shared.render(&block, 0.0, true)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) enum RateConverter {

@@ -231,17 +231,7 @@ impl PlayoutPipeline {
                 *sample = self.decoded.pop_front().expect("block length checked");
             }
             self.shared.observe_speaker(&block);
-            let mut analyzed = [0.0_f32; PROCESSING_BLOCK_SAMPLES];
-            {
-                let mut processor = self
-                    .shared
-                    .processor
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("audio processor lock is poisoned"))?;
-                processor
-                    .process_render_f32(&[&block], &mut [&mut analyzed])
-                    .context("render audio processing failed")?;
-            }
+            self.shared.render(&block, self.sink.delay_ms(), false)?;
 
             let mut at_device_rate = Vec::new();
             self.converter.process_block(&block, &mut at_device_rate)?;

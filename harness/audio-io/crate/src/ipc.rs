@@ -75,6 +75,11 @@ pub enum TransportEvent {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum AudioEvent {
+    #[serde(rename = "audio.aecStats")]
+    AecStats {
+        #[serde(flatten)]
+        stats: livecode_voice::aec::AecStats,
+    },
     #[serde(rename = "playback")]
     Playback {
         state: &'static str,
@@ -241,5 +246,19 @@ mod tests {
         );
         assert_eq!(request.input_device_id.as_deref(), Some("default"));
         assert!(request.output_device_id.is_none());
+    }
+    #[test]
+    fn aec_stats_have_a_distinct_type_and_unavailable_metrics_stay_null() {
+        let event = super::AudioEvent::AecStats {
+            stats: livecode_voice::aec::AecStats {
+                at: 1.0,
+                ..Default::default()
+            },
+        };
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], "audio.aecStats");
+        assert_eq!(value["at"], 1.0);
+        assert_eq!(value["delayMs"], serde_json::Value::Null);
+        assert_eq!(value["divergentFilterFraction"], serde_json::Value::Null);
     }
 }

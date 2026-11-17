@@ -13,12 +13,12 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use audio::{configured_aec_delay_ms, AudioHealth, AudioShared};
-use capture::{Capture, CaptureOptions};
+use capture::{Capture, CaptureOptions, ReferenceCapture};
 use devices::{list_devices, open_input, open_output, DeviceKind};
 use ipc::{read_request, write_outbound, Outbound, Response};
 use peer::Peer;
 use playout::Playout;
-use raw::{RawCapture, RawPlayout};
+use raw::{RawCapture, RawCaptureOptions, RawPlayout};
 use recording::{epoch_ms, LiveRecording};
 use tokio::sync::mpsc;
 use virtual_io::VirtualIo;
@@ -129,13 +129,15 @@ async fn main() -> Result<()> {
                     drop(capture.take());
                     drop(virtual_io.take());
                     audio_health = None;
+                    let diagnostics = if request.virtual_devices == Some(true) { None } else { diagnostic_dir(request.record_dir.as_deref()) };
+                    shared_audio.reset(diagnostics.as_deref())?;
 
                     let peer = peer.as_ref().context("offer must be sent first")?;
                     let sender = peer.audio_send_handle().await?;
                     let health = AudioHealth::default();
                     let mut reply = Response::default();
                     let mut live_recording = None;
-                    let (opened_input, opened_output, processing) = if request.virtual_devices
+                    let (opened_input, mut opened_output, processing) = if request.virtual_devices
                         == Some(true)
                     {
                         let (io, input, output) = VirtualIo::start(
@@ -184,6 +186,7 @@ async fn main() -> Result<()> {
                         if processing { "" } else { ", virtual" }
                     );
 
+                    let reference = opened_output.take_reference().map(|tap| ReferenceCapture::new(tap, opened_output.sample_rate)).transpose()?;
                     let new_playout = Playout::start(
                         opened_output,
                         peer.audio_receive_handle(),
@@ -199,6 +202,8 @@ async fn main() -> Result<()> {
                         CaptureOptions {
                             processing,
                             recording: live_recording,
+                            reference,
+                            events: outbound_tx.clone(),
                         },
                     )?;
                     playout = Some(new_playout);
@@ -232,9 +237,11 @@ async fn main() -> Result<()> {
                     drop(raw_capture.take());
                     drop(virtual_io.take());
                     audio_health = None;
+                    let diagnostics = if request.virtual_devices == Some(true) { None } else { diagnostic_dir(request.record_dir.as_deref()) };
+                    shared_audio.reset(diagnostics.as_deref())?;
                     let health = AudioHealth::default();
                     let mut reply = Response::default();
-                    let (opened_input, opened_output, processing) = if request.virtual_devices
+                    let (opened_input, mut opened_output, processing) = if request.virtual_devices
                         == Some(true)
                     {
                         // The same virtual clock as openDevices: injected speech in, played
@@ -259,10 +266,15 @@ async fn main() -> Result<()> {
                             request.output_device_id.as_deref(),
                             shared_audio.clone(),
                             health.clone(),
-                            false,
+                            request.record_dir.is_some(),
                         )?;
                         (input, output, true)
                     };
+                    let recording = if let (Some(dir), Some(tap)) = (request.record_dir.as_deref(), opened_output.take_tap()) {
+                        reply.clock_epoch_ms = Some(epoch_ms()?);
+                        Some(LiveRecording::new(Path::new(dir), tap, opened_output.sample_rate, configured_aec_delay_ms()? as usize, outbound_tx.clone())?)
+                    } else { None };
+                    let reference = opened_output.take_reference().map(|tap| ReferenceCapture::new(tap, opened_output.sample_rate)).transpose()?;
                     eprintln!(
                         "[livecode:audio] raw devices opened (input {} Hz, output {} Hz, {} channels{})",
                         opened_input.sample_rate,
@@ -281,8 +293,12 @@ async fn main() -> Result<()> {
                         outbound_tx.clone(),
                         shared_audio.clone(),
                         health.clone(),
-                        request.input_sample_rate.unwrap_or(PCM_SAMPLE_RATE),
-                        processing,
+                        RawCaptureOptions {
+                            pcm_sample_rate: request.input_sample_rate.unwrap_or(PCM_SAMPLE_RATE),
+                            recording,
+                            reference,
+                            processing,
+                        },
                     )?);
                     audio_health = Some(health);
                     Ok(reply)
@@ -324,9 +340,10 @@ async fn main() -> Result<()> {
                     drop(raw_capture.take());
                     drop(virtual_io.take());
                     audio_health = None;
-                    if let Some(peer) = peer.as_ref() {
+                    if let Some(peer) = peer.take() {
                         peer.close().await?;
                     }
+                    shared_audio.reset(None)?;
                     eprintln!("[livecode:audio] audio session closed");
                     Ok(Response::default())
                 }
@@ -351,11 +368,32 @@ async fn main() -> Result<()> {
         }
     }
 
-    drop(peer);
+    // stdin EOF must also join producers and flush diagnostics before waiting
+    // for the writer; capture workers own clones of outbound_tx.
+    if let Some(mut active) = playout.take() {
+        active.stop().await;
+    }
+    if let Some(mut active) = raw_playout.take() {
+        active.stop().await;
+    }
+    drop(capture.take());
+    drop(raw_capture.take());
+    drop(virtual_io.take());
+    if let Some(peer) = peer.take() {
+        peer.close().await?;
+    }
+    shared_audio.reset(None)?;
     drop(outbound_tx);
     writer_task
         .await
         .context("audio IPC writer task failed")??;
     eprintln!("[livecode:audio] sidecar stopped");
     Ok(())
+}
+
+/// An explicit directory survives host cleanup of ordinary raw session tracks.
+fn diagnostic_dir(record_dir: Option<&str>) -> Option<std::path::PathBuf> {
+    std::env::var_os("LIVECODE_AEC_DIAGNOSTICS_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| record_dir.map(|dir| Path::new(dir).join("aec")))
 }

@@ -10,13 +10,14 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use tokio::sync::{mpsc, watch};
 
-use crate::audio::{
-    AudioHealth, AudioShared, EchoDelay, PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE,
+use crate::audio::{AudioHealth, AudioShared, PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE};
+use crate::capture::{
+    capture_backlog, duration_of, skip_stale_capture, RateConverter, ReferenceCapture,
 };
-use crate::capture::{capture_backlog, duration_of, skip_stale_capture, RateConverter};
 use crate::devices::{OpenInput, OpenOutput, OutputSink};
-use crate::ipc::{Outbound, TransportEvent};
+use crate::ipc::{AudioEvent, Outbound, TransportEvent};
 use crate::playout::{interleave_mono, OutputRateConverter};
+use crate::recording::LiveRecording;
 
 /// Frame the playout resampler is configured for; the wire frame size varies
 /// with the sample rate, so this only has to be a block the resampler accepts.
@@ -26,6 +27,13 @@ const CAPTURE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 /// holds ahead of playback. The target stays well under the queue's 500 ms.
 const PLAYOUT_PACE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 const PLAYOUT_TARGET_MILLIS: usize = 120;
+
+pub struct RawCaptureOptions {
+    pub pcm_sample_rate: u32,
+    pub processing: bool,
+    pub recording: Option<LiveRecording>,
+    pub reference: Option<ReferenceCapture>,
+}
 
 pub struct RawCapture {
     _input: OpenInput,
@@ -39,10 +47,9 @@ impl RawCapture {
         events: mpsc::UnboundedSender<Outbound>,
         shared: AudioShared,
         health: AudioHealth,
-        pcm_sample_rate: u32,
-        processing: bool,
+        options: RawCaptureOptions,
     ) -> Result<Self> {
-        if pcm_sample_rate == 0 {
+        if options.pcm_sample_rate == 0 {
             anyhow::bail!("raw PCM sample rate must be greater than zero");
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -52,15 +59,9 @@ impl RawCapture {
         let worker = thread::Builder::new()
             .name("livecode-raw-capture".to_owned())
             .spawn(move || {
-                if let Err(error) = run_capture(
-                    samples,
-                    sample_rate,
-                    events,
-                    shared,
-                    &worker_stop,
-                    pcm_sample_rate,
-                    processing,
-                ) {
+                if let Err(error) =
+                    run_capture(samples, sample_rate, events, shared, &worker_stop, options)
+                {
                     eprintln!("raw capture pipeline stopped: {error:#}");
                     health.report_failure("raw capture pipeline", format!("{error:#}"));
                 }
@@ -93,9 +94,14 @@ fn run_capture(
     events: mpsc::UnboundedSender<Outbound>,
     shared: AudioShared,
     stop: &AtomicBool,
-    pcm_sample_rate: u32,
-    processing: bool,
+    options: RawCaptureOptions,
 ) -> Result<()> {
+    let RawCaptureOptions {
+        pcm_sample_rate,
+        processing,
+        mut recording,
+        mut reference,
+    } = options;
     let pcm_frame_samples = (pcm_sample_rate / 50).max(1) as usize;
     let mut converter = RateConverter::new(sample_rate)?;
     let mut source = VecDeque::new();
@@ -113,7 +119,6 @@ fn run_capture(
     )
     .context("could not create raw capture resampler")?;
 
-    let mut echo_delay = EchoDelay::new();
     while !stop.load(Ordering::Relaxed) {
         if skip_stale_capture(&mut samples, &mut source, &mut at_48k, sample_rate).is_some() {
             converter = RateConverter::new(sample_rate)?;
@@ -122,27 +127,39 @@ fn run_capture(
         let read = samples.pop_slice(&mut read_buffer);
         source.extend(read_buffer[..read].iter().copied());
         converter.process_available(&mut source, &mut at_48k)?;
+        if let Some(reference) = &mut reference {
+            reference.drain(&shared)?;
+        }
         while at_48k.len() >= PROCESSING_BLOCK_SAMPLES {
             for sample in &mut capture_block {
                 *sample = at_48k.pop_front().expect("block length checked");
             }
             if !processing {
                 processed_block = capture_block;
-            } else {
-                // This block's first sample waited behind everything still unprocessed.
-                let waited = capture_backlog(&samples, &source, &at_48k, sample_rate)
-                    + duration_of(PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE);
-                let mut processor = shared
-                    .processor
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("audio processor lock is poisoned"))?;
-                echo_delay.update(&mut processor, &shared, waited);
-                processor
-                    .process_capture_f32(&[&capture_block], &mut [&mut processed_block])
-                    .context("capture audio processing failed")?;
+            } else if let Some(stats) = shared.capture(
+                &capture_block,
+                &mut processed_block,
+                (capture_backlog(&samples, &source, &at_48k, sample_rate)
+                    + duration_of(PROCESSING_BLOCK_SAMPLES, PROCESSING_SAMPLE_RATE))
+                .as_secs_f64()
+                    * 1000.0,
+            )? {
+                let _ = events.send(Outbound::Audio(AudioEvent::AecStats { stats }));
+            }
+            if let Some(active) = recording.as_mut() {
+                let user = if shared.microphone_muted() {
+                    &[0.0; PROCESSING_BLOCK_SAMPLES]
+                } else {
+                    &processed_block
+                };
+                if let Err(error) = active.record(user, &shared) {
+                    eprintln!("recording stopped: {error:#}");
+                    recording = None;
+                }
             }
             shared.observe_microphone(&processed_block);
             if shared.microphone_muted() {
+                pcm.clear();
                 continue;
             }
             let input = InterleavedSlice::new(&processed_block, 1, processed_block.len())
@@ -179,6 +196,9 @@ fn run_capture(
         if read == 0 {
             thread::sleep(CAPTURE_POLL_INTERVAL);
         }
+    }
+    if let Some(mut recording) = recording {
+        recording.finish()?;
     }
     Ok(())
 }
@@ -356,17 +376,11 @@ impl RawPlayoutPipeline {
         {
             let block: Vec<f32> = self.processed.drain(..PROCESSING_BLOCK_SAMPLES).collect();
             self.shared.observe_speaker(&block);
-            let mut analyzed = [0.0_f32; PROCESSING_BLOCK_SAMPLES];
-            {
-                let mut processor = self
-                    .shared
-                    .processor
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("audio processor lock is poisoned"))?;
-                processor
-                    .process_render_f32(&[&block], &mut [&mut analyzed])
-                    .context("render audio processing failed")?;
-            }
+            self.shared.render(
+                block.as_slice().try_into().expect("10 ms block"),
+                self.sink.delay_ms(),
+                false,
+            )?;
             let mut at_device_rate = Vec::new();
             self.converter.process_block(&block, &mut at_device_rate)?;
             let interleaved = interleave_mono(&at_device_rate, self.output_channels);
