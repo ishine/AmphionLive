@@ -10,7 +10,10 @@ import type {
 } from '@amphionlive/core';
 import {WebSocket as UndiciWebSocket} from 'undici';
 import {DELEGATE_KINDS, MEMORY_OPS, type DelegateKind, type MemoryOp} from './flexislm-contract.js';
+import {delegationText, routeKindless} from './delegation-route.js';
 import {FlexiSlmRuntime, INPUT_SAMPLE_RATE} from './flexislm-runtime.js';
+import {jevDeciderFromEnv} from './jev-decider.js';
+import {attributeNotice, emptyLedger, noteDelegation, previousLine, type Ledger} from './task-ledger.js';
 import type {
   FrontendMetadata,
   FrontendSetup,
@@ -110,6 +113,7 @@ export type FlexiSlmServerFrame =
       frame_ms_max: number;
     }
   | {type: 'input.read'; role: string; frame: number}
+  | {type: 'user.text'; delta?: string; final?: boolean; text?: string}
   | {type: 'error'; message: string};
 
 /**
@@ -136,6 +140,12 @@ export class FlexiSlmDuplexFrontend implements RealtimeFrontend {
   private calls = 0;
   private lastDelegation: {text: string; at: number} | undefined;
   private lastMemoryCall: {key: string; at: number} | undefined;
+  /** Which request the one open slot is, and the requests it replaced. */
+  private ledger: Ledger = emptyLedger();
+  private kindless: Promise<void> = Promise.resolve();
+  private readonly decider = jevDeciderFromEnv();
+  /** Final captions since the last delegation, in arrival order. */
+  private heard: string[] = [];
   private ready = false;
   private greetingReceived = false;
   private closed = false;
@@ -247,6 +257,11 @@ export class FlexiSlmDuplexFrontend implements RealtimeFrontend {
 
   /** Q&A mode trained on the microphone alone: every notice stays out. */
   deliver(notice: FrontendNotice): Delivery {
+    if (notice.type === 'result' || notice.type === 'replied') {
+      const attributed = attributeNotice(this.ledger, notice);
+      if (!attributed || this.mode === 'qa') return {spoken: false, context: []};
+      return this.runtime.deliver(attributed);
+    }
     if (this.mode === 'qa') return {spoken: false, context: []};
     return this.runtime.deliver(notice);
   }
@@ -348,6 +363,9 @@ export class FlexiSlmDuplexFrontend implements RealtimeFrontend {
               `(frame p50 ${frame.frame_ms_p50} ms)`
           );
         break;
+      case 'user.text':
+        if (frame.final && frame.text?.trim()) this.heard.push(frame.text.trim());
+        break;
       case 'error':
         this.emit({type: 'error', message: frame.message});
         break;
@@ -365,21 +383,14 @@ export class FlexiSlmDuplexFrontend implements RealtimeFrontend {
       return;
     }
     if (frame.name === 'delegate' && DELEGATE_KINDS.includes(args.kind as DelegateKind)) {
-      // The model sometimes says the same call again on the next frames, or a few seconds later as
-      // an interrupt; each would restart the agent's work on an unchanged request.
-      const now = Date.now();
-      const same = this.lastDelegation?.text.toLowerCase() === text.toLowerCase();
-      if (same && now - (this.lastDelegation?.at ?? 0) < REPEAT_DELEGATION_MS) {
-        this.log(`frame ${frame.frame}: dropped a repeated delegation (${args.kind}) of "${text}"`);
-        return;
-      }
-      this.lastDelegation = {text, at: now};
-      this.emit({
-        type: 'delegation.created',
-        delegationId: `flexislm-${++this.calls}`,
-        text,
-        mode: args.kind as DelegateKind,
-      });
+      this.acceptDelegation(frame.frame, text, args.kind as DelegateKind);
+    } else if (frame.name === 'delegate') {
+      // checkpoint-6000 writes delegate with text and no kind. Dropping it
+      // leaves the agent with nothing. The kind it did not say is decided here;
+      // an explicit kind above is not reconsidered.
+      this.kindless = this.kindless
+        .then(() => this.acceptKindless(frame.frame, text))
+        .catch(() => this.log(`frame ${frame.frame}: kindless delegation was not routed`));
     } else if (frame.name === 'memory' && MEMORY_OPS.includes(args.op as MemoryOp)) {
       // Repeated on the next frames like a delegation: a second remove would report a miss.
       const now = Date.now();
@@ -393,6 +404,54 @@ export class FlexiSlmDuplexFrontend implements RealtimeFrontend {
     } else {
       this.log(`frame ${frame.frame}: unusable tool call ${frame.text}`);
     }
+  }
+
+  /** An explicit kind. A repeat of the same text inside the window is not sent again. */
+  private acceptDelegation(frame: number | undefined, text: string, kind: DelegateKind): void {
+    const now = Date.now();
+    const same = this.lastDelegation?.text.toLowerCase() === text.toLowerCase();
+    // A second copy while this request is still open is the model repeating itself.
+    // Once that request has finished, the same words are a new request.
+    const stillOpen = this.ledger.current?.instructions.some(item => item.toLowerCase() === text.toLowerCase());
+    if (same && stillOpen && now - (this.lastDelegation?.at ?? 0) < REPEAT_DELEGATION_MS) {
+      this.log(`frame ${frame}: dropped a repeated delegation (${kind}) of "${text}"`);
+      return;
+    }
+    const delegationId = `flexislm-${this.calls + 1}`;
+    noteDelegation(this.ledger, kind, text, delegationId);
+    this.heard = [];
+    this.lastDelegation = {text, at: now};
+    this.calls += 1;
+    this.emit({
+      type: 'delegation.created',
+      delegationId,
+      text,
+      mode: kind,
+    });
+  }
+
+  /**
+   * No kind. An exact repeat is dropped. Anything else is JEV's decision when
+   * that transport is configured, and the rules' when it is not.
+   * `steer` is sent as `task`: with a task already open the orchestrator steers,
+   * and with none it opens one.
+   */
+  private async acceptKindless(frame: number | undefined, text: string): Promise<void> {
+    const spoken = delegationText(text, this.heard);
+    const route = await routeKindless(
+      spoken,
+      this.ledger.current?.instructions ?? [],
+      this.decider,
+      previousLine(this.ledger)
+    );
+    text = spoken;
+    if (route === 'drop') {
+      this.heard = [];
+      this.log(`frame ${frame}: dropped a repeated or empty delegation of "${text}"`);
+      return;
+    }
+    const kind: DelegateKind = route === 'cancel' ? 'cancel' : route === 'interrupt' ? 'interrupt' : 'task';
+    this.acceptDelegation(frame, text, kind);
   }
 
   /** Only what was said reaches the transcript; a reply cut by a yield keeps what came before. */
