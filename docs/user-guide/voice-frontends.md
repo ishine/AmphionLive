@@ -195,8 +195,20 @@ ssh -N -L 8765:127.0.0.1:8765 <gpu-host>
 ```
 
 `amphionlive-1` is delegation mode, which hands coding work to the agent;
-`amphionlive-1-qa` answers on its own, with no tools. No key is needed, and its voices
-and ignored fields are in [configuration.md](../reference/configuration.md#frontend).
+`amphionlive-1-qa` answers on its own, with no tools. The speech socket needs no key.
+A deployed checkpoint often delegates with no `kind`; routing that call can ask JEV.
+In `~/.config/livecode/.env` (mode `600`, not the JSON config):
+
+```bash
+LIVECODE_DECISION_TRANSPORT=jev
+OPENROUTER_API_KEY=sk-or-...
+```
+
+`LIVECODE_DECISION_API_KEY` is used instead when it is set. The model defaults to
+`typesafe/jev-1.14` at `https://openrouter.ai/api/v1/systemone`. Without the transport
+or the key, the built-in rules decide. Names and the proxy retry are in
+[configuration.md](../reference/configuration.md#settings). Voices and ignored fields
+are in [configuration.md](../reference/configuration.md#frontend).
 Check: `/live status` answers without opening the microphone or connecting, and shows the
 unused default protocol:
 `amphionlive-1 (configured) · openai-realtime · duplex-websocket · ws://127.0.0.1:8765`.

@@ -205,6 +205,11 @@ Set these in the environment the host starts with. In Codex CLI, only the
 | `LIVECODE_CONFIG` | unset: the [lookup order](#config-files-and-lookup-order) | all | The config file to use; it must exist when voice starts. Also the user config: remembered switches and `draft.model` are read there, `memories.json` sits beside it, and `/live config` edits it |
 | `LIVECODE_TRUST_PROJECT_CONFIG` | unset | all | `1` lets a project `.livecode.json` set endpoint fields, and a `.env` in the working directory set `LIVECODE_REALTIME_BASE_URL`. Real environment only |
 | `LIVECODE_REALTIME_API_KEY` | unset | all | The key when `frontend.apiKeyEnv` is unset; `/live config apiKey` saves under this name. FlexiSLM sends it as a Bearer token when set |
+| `LIVECODE_DECISION_TRANSPORT` | unset: rules only | all | `jev` asks OpenRouter System One how to route a FlexiSLM `delegate` that omitted `kind`. Any other value, including unset, keeps the rules. Read from the shell or from `~/.config/livecode/.env` |
+| `LIVECODE_DECISION_API_KEY` | unset | all | Key for that JEV call. `OPENROUTER_API_KEY` is used when this is unset. Put the key in `~/.config/livecode/.env`, not in `config.json`. A shell export wins over the file |
+| `OPENROUTER_API_KEY` | unset | all | Fallback key for `LIVECODE_DECISION_API_KEY`. Same file |
+| `LIVECODE_DECISION_URL` | `https://openrouter.ai/api/v1/systemone` | all | System One endpoint. A direct call that returns "Request path cannot be relayed", or does not answer, is retried once through `HTTPS_PROXY` or the macOS system proxy. After that retry succeeds, later questions use the proxy |
+| `LIVECODE_DECISION_MODEL` | `typesafe/jev-1.14` | all | Decision model. A missing key, a timeout, or a confidence below 0.6 leaves the rules in charge |
 | The variable `frontend.apiKeyEnv` names, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` or `DASHSCOPE_API_KEY` | unset | all | The frontend's key; required unless the frontend is FlexiSLM |
 | `LIVECODE_REALTIME_BASE_URL` | `https://api.openai.com/v1` | all | `frontend.baseUrl` when the file leaves it unset; ignored from a `.env` in the working directory of an untrusted project |
 | `LIVECODE_REALTIME_MODEL` | `gpt-realtime-2.1-mini` | all | `frontend.model` when the file leaves it unset; also replaces the FlexiSLM label |
@@ -222,7 +227,7 @@ Set these in the environment the host starts with. In Codex CLI, only the
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi | Only where `/live export` looks for Pi sessions (`<dir>/sessions`); recordings and exports do not follow it |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code | Only where exports (`/live export`, and a recording's export) find Claude Code's transcript when the session log does not name it (`<dir>/projects/*/<session-id>.jsonl`); LiveCode's own data directory does not follow it |
 | `DSH_HOME` | `~/.dsh` | DSH | Parent of the default export directory only; recordings and the pet position stay under `~/.dsh` |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, in either case | unset | all | Proxy for WebRTC call setup: the ChatGPT voice login, and OpenAI or Azure over WebRTC. WebSocket sessions (Qwen, OpenAI or Azure over WebSocket, FlexiSLM) get no proxy of LiveCode's own and use the host process's network setup |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, in either case | unset | all | Proxy for WebRTC call setup: the ChatGPT voice login, and OpenAI or Azure over WebRTC. WebSocket sessions (Qwen, OpenAI or Azure over WebSocket, FlexiSLM) get no proxy of LiveCode's own and use the host process's network setup. The JEV call is separate: a direct failure is retried once through `HTTPS_PROXY` or the macOS system proxy |
 | `ALL_PROXY`, in either case | unset | Pi | Fallback proxy for the ChatGPT voice login's call setup, only when Pi forwards it with the credential of its own `/login` |
 
 ### Set by LiveCode or the host (internal)
@@ -264,7 +269,9 @@ HTTPS_PROXY  HTTP_PROXY  ALL_PROXY  NO_PROXY  https_proxy  http_proxy  all_proxy
 
 Anything else, such as a key under another name or `LIVECODE_SAFETY_IDENTIFIER`, never
 reaches LiveCode in Codex CLI: put it in `~/.config/livecode/.env`, which LiveCode always
-reads.
+reads. That includes the JEV settings `LIVECODE_DECISION_TRANSPORT`,
+`LIVECODE_DECISION_API_KEY`, `OPENROUTER_API_KEY`, `LIVECODE_DECISION_URL` and
+`LIVECODE_DECISION_MODEL`.
 
 ## Where LiveCode stores data
 
