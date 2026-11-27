@@ -29,6 +29,17 @@ a coding agent by voice, use a terminal host ([Pi](pi.md), [Claude Code](claude-
 | `--model` (or `AMPHIONLIVE_MODEL_URL`) | `ws://127.0.0.1:8765` | The model server's WebSocket address |
 | `--open` | off | Open the 本机配置 link (below) in the default browser |
 
+### Language and the usage guide
+
+The page is in Chinese; the **EN** button in its header (on the sign-in page, at the top)
+switches it to English and **中文** switches back, without a reload, so a call or an open
+本机配置 page stays as it is. The choice is kept in this browser; `?lang=en` or `?lang=zh`
+in the address picks one for that visit. Text the page has no English for stays Chinese,
+and what you and the model say is never translated.
+
+**使用说明** (Guide), in the header and on 本机配置, says how to start and stop voice in this
+page, Pi, Claude Code, Codex CLI and DSH. It is hidden during a call.
+
 ## 本机配置: set up every host from the page
 
 `serve.mjs` also serves a local control center, 本机配置, for the computer it runs on. It
@@ -162,4 +173,4 @@ open `http://localhost:8790/app/` there.
 - Raw PCM only: Opus needs the account gateway, which is not part of this repository.
 - One model server serves one call at a time with `amphionlive1.server`; use
   `amphionlive1.batched_server` for several ([batched engine](../../models/amphionlive1/batched-engine.md)).
-- The interface is in Chinese.
+- The interface is in Chinese, with an English switch; the admin and voiceprint views stay Chinese.

@@ -18,9 +18,10 @@ import {MAX_SECONDS as CLONE_MAX_SECONDS, cloneWavUrl, forgetClone, loadClone, p
 import {KIND_TITLE, SERVICE_WITHOUT_TOOLS, ServiceBackend, loadServiceCalls, renderPromptView, renderStoreCard,
   renderStoreDetails, serviceStore, serviceStores} from './service-calls.js';
 import {rememberMode, restoreMode} from './mode-prefs.js';
+import {startI18n} from './i18n.js';
 
 const $ = id => document.getElementById(id);
-const VIEWS = ['login', 'ready', 'talking', 'busy', 'tokens', 'keys', 'admin', 'agents', 'memory', 'voiceprint', 'control'];
+const VIEWS = ['login', 'ready', 'talking', 'busy', 'tokens', 'keys', 'admin', 'agents', 'memory', 'voiceprint', 'control', 'guide'];
 const PREFS = {promptLanguage: 'livecode.app.promptLanguage', voice: 'livecode.app.voice', server: 'livecode.app.server', codec: 'livecode.app.codec',
   mode: 'livecode.app.mode', agent: 'livecode.app.agent', labs: 'livecode.app.labs', details: 'livecode.app.details',
   voiceprint: 'livecode.app.voiceprint', execution: 'livecode.app.execution', serverAgent: 'livecode.app.serverAgent',
@@ -76,6 +77,7 @@ let controlView; // 本机配置: only with serve.mjs on this computer and its #
 const controlFresh = /(?:^#|&)control=/.test(location.hash); // opened from the link serve.mjs printed
 const controlToken = takeControlToken();
 let controlBack = 'ready';
+let guideBack = 'ready'; // the view 使用说明 was opened from
 let preview; // the demo workspace view in a call (workspace-preview.js); shows nothing outside a demo server
 let readyPreview; // the same on the start screen, for the workspace picked there
 let voiceprintsOn = false; // the gateway has the service and this credential is an account
@@ -148,6 +150,7 @@ function loginError(text) {
 
 async function boot() {
   mountIcons();
+  startI18n();
   wireLogin();
   wireReady();
   wireTalking();
@@ -232,6 +235,13 @@ async function setupControl() {
   $('controlHint').hidden = ok;
   if (!ok) $('controlHint').textContent = controlView.sessionError?.message ?? '本机配置暂时打不开。';
   if (ok && controlFresh && !call) openControl('ready');
+}
+
+// 使用说明: how to start and stop voice in each host. Not offered during a call (the header hides the button).
+function openGuide() {
+  if (view === 'guide' || view === 'talking' || view === 'busy') return;
+  guideBack = view;
+  show('guide');
 }
 
 function openControl(back = 'tokens') {
@@ -2080,6 +2090,9 @@ function wireTokens() {
   $('memoryBack').addEventListener('click', openTokens);
   $('openControl').addEventListener('click', () => openControl('tokens'));
   $('controlBack').addEventListener('click', () => (controlBack === 'tokens' ? openTokens() : show('ready')));
+  $('openGuide').addEventListener('click', () => openGuide());
+  $('controlGuide').addEventListener('click', () => openGuide());
+  $('guideBack').addEventListener('click', () => show(guideBack));
   $('adminBack').addEventListener('click', openTokens);
   window.addEventListener('pagehide', () => adminView?.close());
   $('copyLogin').addEventListener('click', () => copy('/live login', '已复制命令'));
@@ -2277,7 +2290,7 @@ function openMemory() {
 }
 
 /** Shown at the bottom of 访问凭证; keep in step with CACHE in sw.js. */
-const WEB_VERSION = 'v49';
+const WEB_VERSION = 'v50';
 
 /** "网页 v18", plus the Android shell version from its User-Agent ("LiveCodeAndroid/1.0.3"). */
 function versionText(ua = navigator.userAgent) {

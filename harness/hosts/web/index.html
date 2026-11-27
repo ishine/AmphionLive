@@ -21,11 +21,16 @@
 <main class="app">
   <header class="app-header">
     <div class="app-brand"><img src="icons/icon.svg" width="32" height="32" alt=""><span>AmphionLive-1<span class="brand-divider">/</span><span class="brand-product">语音</span></span></div>
-    <span class="app-edition">VOICE WORKSPACE</span>
+    <div class="app-tools">
+      <span class="app-edition">VOICE WORKSPACE</span>
+      <button id="openGuide" type="button" class="header-link" aria-label="使用说明"><span data-icon="book-open"></span><span class="header-link-label">使用说明</span></button>
+      <button type="button" class="header-link lang-toggle" data-lang-toggle>EN</button>
+    </div>
   </header>
 
   <!-- 登录 -->
   <section id="view-login" class="view view-login" hidden>
+    <div class="login-tools"><button type="button" class="header-link lang-toggle" data-lang-toggle>EN</button></div>
     <div class="brand">
       <svg class="logo" width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
         <circle cx="28" cy="28" r="27" fill="#171A21" stroke="#2A2F3A"/>
@@ -407,8 +412,110 @@
     <header class="navbar">
       <button id="controlBack" type="button" class="icon-btn back" aria-label="返回" title="返回"><span data-icon="chevron-left"></span></button>
       <h1 class="h1-18">本机配置</h1>
+      <div class="grow"></div>
+      <button id="controlGuide" type="button" class="header-link"><span data-icon="book-open"></span><span>使用说明</span></button>
     </header>
     <div id="controlRoot" class="stack-24"></div>
+  </section>
+
+  <!-- 使用说明：各端怎么开始、停止语音。中英文各写一份，按界面语言显示其中一份（data-lang-only） -->
+  <section id="view-guide" class="view view-tokens" hidden>
+    <header class="navbar">
+      <button id="guideBack" type="button" class="icon-btn back" aria-label="返回">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <h1 class="h1-18">使用说明</h1>
+    </header>
+
+    <div class="guide stack-24" data-lang-only="zh" lang="zh-CN" translate="no">
+      <p class="body-14">AmphionLive-1 可以在这个网页里直接对话，也可以装进你正在用的编程工具（Pi、Claude Code、Codex CLI、DSH），一边干活一边用语音说。各端共用一份语音设置，在「本机配置」里改一次，下次开语音时各端都生效。</p>
+      <section class="stack-8">
+        <h2 class="item-title">网页（本页）</h2>
+        <ol class="steps">
+          <li>选好音色，点「开始对话」；浏览器询问时允许使用麦克风。</li>
+          <li>直接说话。助手说话时也可以随时打断。</li>
+          <li>点「静音」暂时关掉麦克风，点红色的「结束」挂断。</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Pi</h2>
+        <ol class="steps">
+          <li>在「本机配置」里点 Pi 的「一键安装」，装好后重启 Pi。</li>
+          <li>输入 <code class="mono">/live</code>（或按 <kbd>Ctrl+Shift+L</kbd>）开始，状态栏出现「● LiveCode」后就可以说话。</li>
+          <li>再输入一次 <code class="mono">/live</code>（或按 <kbd>Ctrl+Shift+L</kbd>）停止。<kbd>Ctrl+Shift+M</kbd> 静音。</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Claude Code</h2>
+        <ol class="steps">
+          <li>在「本机配置」里点 Claude Code 的「一键配置」，然后在新开的终端里启动 Claude Code。</li>
+          <li>输入 <code class="mono">/live</code> 开始。第一次会先启动语音进程，底部出现「● LiveCode listening」后就可以说话。</li>
+          <li>再输入一次 <code class="mono">/live</code> 停止。<code class="mono">/clear</code> 或切换到别的对话也会停止语音。</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Codex CLI</h2>
+        <ol class="steps">
+          <li>在 Codex CLI 里打开 <code class="mono">/hooks</code>，信任 LiveCode 的 hooks，再新开或恢复一个会话。先关掉 Codex CLI 自带的语音模式，两者都要用麦克风。</li>
+          <li>输入 <code class="mono">$live start</code> 开始。Codex CLI 里用的是 <code class="mono">$live</code>，不是 <code class="mono">/live</code>。</li>
+          <li>输入 <code class="mono">$live stop</code> 或按 <kbd>Esc</kbd> 停止。</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">DSH</h2>
+        <ol class="steps">
+          <li>在「本机配置」里点 DSH 的「一键安装」，然后重新打开 DSH。</li>
+          <li>打开一个对话，点消息框里的麦克风按钮开始（也可以点桌面上的宠物，或输入 <code class="mono">/live</code>）；系统询问时允许使用麦克风。</li>
+          <li>点一下桌面上的宠物，或输入 <code class="mono">/live stop</code> 停止。语音开着时再点麦克风按钮是切换按住说话，不会停止。<kbd>Ctrl+Shift+M</kbd> 静音。</li>
+        </ol>
+      </section>
+      <p class="note">各端都可以用 <code class="mono">/live status</code>（Codex CLI 用 <code class="mono">$live status</code>）查看当前连的是哪个语音模型。完整命令见仓库文档 docs/get-started/hosts。</p>
+    </div>
+
+    <div class="guide stack-24" data-lang-only="en" lang="en" translate="no">
+      <p class="body-14">Talk to AmphionLive-1 right here in the browser, or add it to the coding tool you already use (Pi, Claude Code, Codex CLI or DSH) and talk while it works. All of them share one set of voice settings: change it once in Local setup and every host uses it from its next voice session.</p>
+      <section class="stack-8">
+        <h2 class="item-title">This web page</h2>
+        <ol class="steps">
+          <li>Pick a voice and press Start; allow the microphone when the browser asks.</li>
+          <li>Just talk. You can cut in while the assistant is speaking.</li>
+          <li>Mute turns the microphone off for a while; the red End button hangs up.</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Pi</h2>
+        <ol class="steps">
+          <li>In Local setup, press Install on the Pi card, then restart Pi.</li>
+          <li>Type <code class="mono">/live</code> (or press <kbd>Ctrl+Shift+L</kbd>) to start; talk once the status line shows “● LiveCode”.</li>
+          <li>Type <code class="mono">/live</code> (or press <kbd>Ctrl+Shift+L</kbd>) again to stop. <kbd>Ctrl+Shift+M</kbd> mutes.</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Claude Code</h2>
+        <ol class="steps">
+          <li>In Local setup, press Set up on the Claude Code card, then start Claude Code from a new terminal.</li>
+          <li>Type <code class="mono">/live</code> to start. The first time it starts the voice process; talk once the footer shows “● LiveCode listening”.</li>
+          <li>Type <code class="mono">/live</code> again to stop. <code class="mono">/clear</code> or switching to another conversation also stops voice.</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">Codex CLI</h2>
+        <ol class="steps">
+          <li>In Codex CLI, open <code class="mono">/hooks</code>, trust LiveCode's hooks, then start or resume a session. Turn off Codex CLI's built-in voice mode first: both want the microphone.</li>
+          <li>Type <code class="mono">$live start</code> to start. Codex CLI uses <code class="mono">$live</code>, not <code class="mono">/live</code>.</li>
+          <li>Type <code class="mono">$live stop</code> or press <kbd>Esc</kbd> to stop.</li>
+        </ol>
+      </section>
+      <section class="stack-8">
+        <h2 class="item-title">DSH</h2>
+        <ol class="steps">
+          <li>In Local setup, press Install on the DSH card, then reopen DSH.</li>
+          <li>Open a conversation and click the microphone button in the message box (or click the desktop pet, or type <code class="mono">/live</code>); allow the microphone if the system asks.</li>
+          <li>Click the pet, or type <code class="mono">/live stop</code>, to stop. While voice is on, the microphone button switches push-to-talk instead of stopping. <kbd>Ctrl+Shift+M</kbd> mutes.</li>
+        </ol>
+      </section>
+      <p class="note"><code class="mono">/live status</code> (<code class="mono">$live status</code> in Codex CLI) shows which voice model a host is using. Every command is in the repository docs, docs/get-started/hosts.</p>
+    </div>
   </section>
 
   <!-- 我的记忆 -->

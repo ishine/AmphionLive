@@ -9,7 +9,7 @@
 Talk to the coding agent you already use (Pi, Claude Code, Codex CLI or DSH) while it
 works, through AmphionLive-V1 on your own GPU.
 
-![One-click setup in 本机配置: install the plugin into Claude Code, confirm, configured](docs/assets/one-click-setup.gif)
+![One-click setup in Local setup (本机配置): install the plugin into Claude Code, confirm, configured](docs/assets/one-click-setup.gif)
 
 <sub>本机配置, the local setup page: one click installs the voice plugin into a host.</sub>
 
@@ -44,7 +44,7 @@ and voice; every host reads the same settings. Then type `/live` in the host and
 On networks in mainland China, run `./scripts/install.sh --mirror cn` and see
 [mirrors.md](https://github.com/AmphionTeam/AmphionLive/blob/main/docs/get-started/mirrors.md).
 
-![本机配置: host plugins, model server status and the shared voice settings](docs/assets/control-center.png)
+![Local setup (本机配置): host plugins, model server status and the shared voice settings](docs/assets/control-center.png)
 
 The page is described in [the browser client guide](docs/get-started/hosts/web.md#本机配置-set-up-every-host-from-the-page).
 To install step by step instead, see [from-source.md](docs/get-started/from-source.md); the
@@ -176,9 +176,11 @@ voice login. [Models](docs/models/README.md) explains the integration options an
 | DSH (DeepSeek Harness desktop app) | [docs/get-started/hosts/dsh.md](docs/get-started/hosts/dsh.md) |
 | Browser (phone or laptop, Q&A with AmphionLive-V1) | [docs/get-started/hosts/web.md](docs/get-started/hosts/web.md) |
 
-![The browser client before a voice session; no model server is connected, so the status reads 模型维护中](docs/assets/web-client.png)
+![The browser client before a voice session; no model server is connected, so the status reads Model under maintenance](docs/assets/web-client.png)
 
 <sub>The browser client, shown without a model server connected.</sub>
+
+The page is in Chinese by default; **EN** in its header switches it to English. **Guide** in the header and in Local setup shows how to start and stop voice in the page, Pi, Claude Code, Codex CLI and DSH.
 
 Each guide covers installing, configuring and checking that host. The audio sidecar is
 built for Linux x64 and macOS arm64; on Windows, run a terminal host in WSL 2 with WSLg.
