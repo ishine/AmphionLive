@@ -50,7 +50,8 @@ Contents: [Quick start](#quick-start) · [Connection greeting](#connection-greet
 
 Further reading: [batched engine](../docs/models/amphionlive1/batched-engine.md) ·
 [long sessions](../docs/models/amphionlive1/long-session.md) ·
-[conversation runtime](../docs/models/amphionlive1/conversation-runtime.md)
+[conversation runtime](../docs/models/amphionlive1/conversation-runtime.md) ·
+[vLLM-Omni port, phase 1](../docs/models/amphionlive1/vllm-omni-port.md)
 
 ## Quick start
 

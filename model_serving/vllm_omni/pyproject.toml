@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amphionlive-vllm"
+version = "0.0.1"
+description = "AmphionLive-V1 (amphionlive1) as a vLLM-Omni model: per-frame full-duplex Thinker -> dots.tts talker (Phase 1 skeleton)"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+# vllm / vllm-omni are not listed: they are installed first, pinned, by the deploy scripts (see
+# docs/models/amphionlive1/vllm-omni-port.md). The pure-Python parts (weights, deploy, package) only need torch + pyyaml.
+dependencies = ["pyyaml", "safetensors"]
+
+[project.optional-dependencies]
+test = ["pytest", "torch"]
+
+# vLLM-Omni loads general plugins in the API server and in every stage worker; vLLM loads them in its own workers.
+[project.entry-points."vllm_omni.general_plugins"]
+amphionlive1 = "amphionlive_vllm:register"
+
+[project.entry-points."vllm.general_plugins"]
+amphionlive1 = "amphionlive_vllm:register"
+
+[tool.setuptools.packages.find]
+include = ["amphionlive_vllm*"]
+
+[tool.setuptools.package-data]
+amphionlive_vllm = ["deploy/*.yaml"]
