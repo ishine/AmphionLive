@@ -66,6 +66,8 @@ class AmphionLiveDuplexPlugin(DuplexModelPlugin):
 
     def __init__(self, encode_audio) -> None:
         super().__init__(encode_audio)
+        from amphionlive_vllm.data_plane import AmphionLiveDataPlane
+        self.data_plane = AmphionLiveDataPlane(encode_audio)
         self._tok = None
         self._lock = asyncio.Lock()
         self._states: dict[str, AppendState] = {}   # session id -> planning state
@@ -103,8 +105,8 @@ class AmphionLiveDuplexPlugin(DuplexModelPlugin):
         meta = dict(segment_output_metadata)
         meta['al_text_token_ids'] = list(segment_token_ids)
         meta['duplex_direct_response'] = True
-        # TODO(Phase 1, GPU): a DuplexDataPlane that turns al_token / al_fired into the current protocol's events
-        # (reply.started / reply.text / reply.done / yield), decoding text as BatchedSession does (mimo_decode).
+        # data_plane.AmphionLiveDataPlane projects these ids (pad -> listen, end -> end_of_turn, else text);
+        # mapping to the current protocol's reply.started / reply.done / yield is checked on GPU.
         return DuplexOutputDecision(action=DuplexOutputAction.DIRECT_RESPONSE, metadata=meta,
                                     final_output_type='text')
 
@@ -133,6 +135,7 @@ class AmphionLiveDuplexPlugin(DuplexModelPlugin):
         runtime['al_prompt_token_ids'] = layout.system_ids(text, tools=mode == 'delegation')
         runtime['al_pad_id'] = int(self._tok.pad_token_id)
         runtime['al_max_model_len'] = int(model_config.max_model_len)
+        self.data_plane.configure_runtime(runtime, tokenizer=self._tok)
         return runtime
 
     def runtime_config_for_update(self, config, current) -> dict:
