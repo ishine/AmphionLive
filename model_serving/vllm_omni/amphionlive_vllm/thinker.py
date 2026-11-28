@@ -306,8 +306,15 @@ class AmphionLiveThinker(nn.Module, HasInnerState, IsHybrid):
             module.to(device)
             loaded |= {f'{component}.{n}' for n, _ in module.named_parameters()}
         self.audio_proj.float()                   # as load_model: the projector runs in fp32
-        encoder = dx.NemotronStreamingEncoder(self.section['encoder_path'], self.section['att_context_size'])
-        encoder.to(device).eval()
+        # vLLM loads the model with the torch default dtype set to the model's (bf16); the encoder runs in fp32 as in
+        # load_model, so build it under fp32 (otherwise NeMo's conv weights come out bf16 and the fp32 features fail).
+        default_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(torch.float32)
+        try:
+            encoder = dx.NemotronStreamingEncoder(self.section['encoder_path'], self.section['att_context_size'])
+        finally:
+            torch.set_default_dtype(default_dtype)
+        encoder.to(device=device, dtype=torch.float32).eval()
         from amphionlive1.live_encoder import build_silence_prime
         encoder.silence_prime = build_silence_prime(encoder, int(self.section.get('encoder_prime_frames', 76)))
         self.__dict__['_encoder'] = encoder
