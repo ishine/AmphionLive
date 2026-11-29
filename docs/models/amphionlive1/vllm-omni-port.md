@@ -168,14 +168,23 @@ vLLM 以请求和 token 为中心；我们是「每 80 ms 一步，输入是上�
 
 | 步骤 | 内容 | 通过标准 | 预计 |
 | --- | --- | --- | --- |
-| 0 | 新 venv（Python 3.12）：`vllm==0.34.0`、`vllm-omni==0.34.0`、`pip install -e model_serving/vllm_omni`，NeMo `--no-deps`；跑 `tests/`。 | 导入成功，CPU 测试全过 | 1–2 h（含下载） |
+| 0 | 新 venv（Python 3.13）：版本按 `model_serving/vllm_omni/env/constraints-vllm-omni-0.34.txt`（`vllm==0.34.0`、`vllm-omni==0.34.0`、torch 2.14.0 / CUDA 13.0、transformers 5.22.2），`pip install -e model_serving/vllm_omni`，NeMo 3.0.0 `--no-deps`；再跑 `env/pin_cuda_compiler.sh <venv>` 把 nvcc 钉到 13.0（见下）；跑 `tests/`。 | 导入成功，CPU 测试全过，`pin_cuda_compiler.sh` 的版本检查通过 | 1–2 h（含下载） |
 | 1 | `python -m amphionlive_vllm.package …`，`vllm serve <dir> --omni --deploy-config amphionlive_vllm/deploy/amphionlive1_thinker_1gpu.yaml`（先 `--max-sessions 1`）。 | 加载完成；日志里 LoRA 合并数与现服务端一致；无 missing / unexpected 权重；显存与预算差 < 15% | 1 h |
 | 2 | 对拍：(a) `EncoderClock` 与 `LiveUserEncoder.push` 的帧数逐块一致；(b) 同一系统提示词预填充后最后一个位置的隐状态与 `BatchedThinker.prefill` 比较；(c) 在同一张测试卡上用现有 `batched_server`（`--record-dir`）跑一遍 `config/smoke-question.wav`，得到参考 trace（`frames.jsonl` 有每帧 closed / consumed / p_yield / pad_margin，但 token 存的是解码文本；参考 trace 需要另存 token id 和编码器帧），再以 `frame_slot` + `user_frames` 逐帧强制回放到 vLLM。 | (b) 余弦 > 0.999；(c) 在第一个打平点之前 token 逐帧相同，yield 概率差 < 0.01，qa 和 delegation 都在第 46 帧开始回复 | 2–3 h |
 | 3 | 实时单路：live 帧（`auto` 槽位 + PCM）跑 `/v1/realtime`，同一录音。 | 回复帧、文本与生产单会话相同或只差打平 | 1–2 h |
 | 4 | 并发 1 / 8 / 16 路（录音回放加静音，30% 打断），每档 5 分钟。测：引擎每步耗时 p50 / p99、append 到输出的延迟 p50 / p99、每帧额外等待（一对帧的第二帧）、每路 CPU、显存。 | 对照现状：`frame_ms` p50 20.7（1 路）/ 14.1（8 路）ms，16 路最大 21.7 ms；输入延迟 16 路 p50 / p99 67 / 102 ms。**16 路 p99 ≤ 80 ms 才值得继续**，否则走第 7 节风险 1 的结论 | 2–3 h |
 | 5（第二阶段） | 带 talker：首包（现状单路 521 ms，8 路 p50 2497 ms）、audio RTF（现状 8 路 0.826）、同时说话路数上限。 | 首包单路 ≤ 0.6 s，8 路不差于现状 | — |
 
-第一次上卡总计约一个工作日（6–8 h）。第 4 步之前出现的问题（MRoPE、行序、重入）都在 `thinker.py` 标了 `TODO(gpu)`。
+第一次上卡总计约一个工作日（6–8 h）。
+
+**环境里的 CUDA 编译器（11-28 上卡后补充）。** FlashInfer 的采样核在第一次用时用 venv 里的 nvcc 现场编译。torch 2.14.0
+依赖 `cuda-toolkit==13.0.3`（运行时 13.0.96），但 nvcc 不在它的默认依赖里，单独装时解析到最新的 13.5.37，编译时报
+`CUDA compiler and CUDA toolkit headers are incompatible`，11-28 只好用 `VLLM_USE_FLASHINFER_SAMPLER=0` 绕开。修法是装
+同一工具包的编译器：`pip install "cuda-toolkit[nvcc,crt,nvvm]==13.0.3"`，即 `nvidia-cuda-nvcc==13.0.88`、
+`nvidia-cuda-crt==13.0.88`、`nvidia-nvvm==13.0.88`（腾讯镜像上 py3.13 / x86_64 都有，2026-11-28 用 `pip index versions`
+查过；13.0.x 里 88 是最新）。`env/pin_cuda_compiler.sh <venv>` 做这一步并检查版本一致；改完要清一次 FlashInfer 的 JIT 缓存。
+不要装 `flashinfer-python[ptx]`，这个 extra 要求 nvcc ≥ 13.2。其余两个启动环境变量照旧：`OMEGACONF_MAX_YAML_EXPANDED_NODES=1000000`
+（NeMo 读 `.nemo` 配置）、`HF_HUB_OFFLINE=1`。第 4 步之前出现的问题（MRoPE、行序、重入）都在 `thinker.py` 标了 `TODO(gpu)`。
 
 ## 10. 工作量估计（人日）
 

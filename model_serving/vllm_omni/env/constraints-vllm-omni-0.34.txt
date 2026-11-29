@@ -1,0 +1,21 @@
+# The vLLM-Omni 0.34 environment (Python 3.13, CUDA 13.0) the 11-28 GPU run used (vllm-test/venv334), plus the
+# CUDA compiler pin it was missing. Use as a constraints file for every pip call in that venv:
+#   pip install -c model_serving/vllm_omni/env/constraints-vllm-omni-0.34.txt ...
+# One framework version everywhere: no shims for older vLLM / vLLM-Omni.
+vllm==0.34.0
+vllm-omni==0.34.0
+torch==2.14.0
+transformers==5.22.2
+flashinfer-python==0.7.3
+nemo-toolkit==3.0.0
+
+# torch 2.14.0 is built against cuda-toolkit 13.0.3 (cuda-runtime 13.0.96). FlashInfer JIT-compiles its sampling
+# kernels with the venv's nvcc, which must come from the same toolkit: an unpinned nvidia-cuda-nvcc resolves to
+# 13.5.37 and fails with "CUDA compiler and CUDA toolkit headers are incompatible" (11-28 run, serve-try3.log).
+# These are cuda-toolkit[nvcc,crt,nvvm]==13.0.3's own pins; all on the Tencent PyPI mirror for py3.13 / x86_64.
+# Do not install flashinfer-python[ptx]: that extra asks for nvidia-cuda-nvcc>=13.2.
+cuda-toolkit==13.0.3
+nvidia-cuda-nvcc==13.0.88
+nvidia-cuda-crt==13.0.88
+nvidia-nvvm==13.0.88
+nvidia-cuda-runtime==13.0.96
