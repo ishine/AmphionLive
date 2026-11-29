@@ -29,7 +29,7 @@ from . import ensure_serving_path
 from .append_plan import AppendState
 from .slots import FRAME_SAMPLES
 
-logger = init_logger(__name__)
+logger = init_logger(f'vllm.{__name__}')       # vLLM's logging config only handles the "vllm" logger tree
 
 
 def capabilities(max_sessions: int) -> DuplexCapabilities:

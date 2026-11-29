@@ -184,7 +184,19 @@ vLLM 以请求和 token 为中心；我们是「每 80 ms 一步，输入是上�
 `nvidia-cuda-crt==13.0.88`、`nvidia-nvvm==13.0.88`（腾讯镜像上 py3.13 / x86_64 都有，2026-11-28 用 `pip index versions`
 查过；13.0.x 里 88 是最新）。`env/pin_cuda_compiler.sh <venv>` 做这一步并检查版本一致；改完要清一次 FlashInfer 的 JIT 缓存。
 不要装 `flashinfer-python[ptx]`，这个 extra 要求 nvcc ≥ 13.2。其余两个启动环境变量照旧：`OMEGACONF_MAX_YAML_EXPANDED_NODES=1000000`
-（NeMo 读 `.nemo` 配置）、`HF_HUB_OFFLINE=1`。第 4 步之前出现的问题（MRoPE、行序、重入）都在 `thinker.py` 标了 `TODO(gpu)`。
+（NeMo 读 `.nemo` 配置）、`HF_HUB_OFFLINE=1`。
+
+**CUDA graph（11-28 没有捕获，原因与修法）。** 11-28 的 `serve.log` 里是三步：(1) 两层
+`set_current_vllm_config(check_compile=True)` 都报「`torch.compile` is turned on, but the model … does not support it」，
+即 `Qwen3_5Model` 的 `@support_torch_compile` 没有生效（`do_not_compile`），没有可编译子模块；(2) 于是
+`FULL_AND_PIECEWISE` 被降成 `FULL_DECODE_ONLY`（`compilation.py`：「neither a compiled submodule nor breakable CUDA graphs」）；
+(3) vLLM-Omni 的 `OmniGPUModelRunner` 对「有多模态输出、却没声明 forward 返回张量」的模型去掉全部 FULL 图
+（`_needs_capture_tensor_unwrap`），最后什么都不剩：「Skipping encoder and decoder CUDA graph capture」，骨干全程 eager。
+修法：`AmphionLiveThinker` 的 forward 本来就只返回骨干隐状态张量、多模态输出在 `postprocess` 里算，按 0.34 的约定声明
+`mrv2_forward_returns_tensor = True`（BreezeTTS、Qwen3-Omni talker 同样写法）。这样每帧一行的 decode 步走 FULL 图，
+`preprocess` 的嵌入由 runner 拷进静态缓冲区。第 (1) 步为什么没编译，日志里看不出：下次上卡看
+`AmphionLive thinker compile: …` 这行（插件日志改挂在 `vllm.` 下面，之前 worker 里的插件日志全被吞了）；若仍然没有编译子模块、
+又需要 prefill 也走图，再试 `compilation_config.use_breakable_cudagraph`。第 4 步之前出现的问题（MRoPE、行序、重入）都在 `thinker.py` 标了 `TODO(gpu)`。
 
 ## 10. 工作量估计（人日）
 

@@ -48,3 +48,28 @@ def test_only_the_speaking_profile_holds_clients_for_warmup():
     # The startup warmup waits for response.output_audio.delta; the thinker profile never sends audio.
     assert D.build(D.DeployParams(), 'thinker')['duplex_session']['warmup_frames'] == 0
     assert D.build(D.DeployParams(), 'full')['duplex_session']['warmup_frames'] == 2
+
+
+def self_assignments(module: str, cls: str, method: str) -> dict[str, ast.expr]:
+    tree = ast.parse((PKG / f'{module}.py').read_text())
+    (node,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls]
+    (fn,) = [n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == method]
+    return {t.attr: stmt.value for stmt in ast.walk(fn) if isinstance(stmt, ast.Assign) for t in stmt.targets
+            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self'}
+
+
+def test_thinker_keeps_full_cuda_graphs():
+    # vllm_omni OmniGPUModelRunner drops FULL graphs for a model with multimodal outputs unless its forward is
+    # declared tensor-returning (_needs_capture_tensor_unwrap); AmphionLiveThinker.forward returns the LM's hidden
+    # states and postprocess builds the outputs.
+    attrs = self_assignments('thinker', 'AmphionLiveThinker', '__init__')
+    assert ast.literal_eval(attrs['have_multimodal_outputs']) is True
+    assert ast.literal_eval(attrs['mrv2_forward_returns_tensor']) is True
+    assert 'supports_mrv2_full_graph_aux_outputs' not in attrs and '_returns_tuple' not in attrs
+
+
+@pytest.mark.parametrize('module', ['thinker', 'duplex'])
+def test_worker_loggers_are_under_vllm(module):
+    # vLLM configures a handler for the "vllm" logger tree only.
+    src = (PKG / f'{module}.py').read_text()
+    assert "init_logger(f'vllm.{__name__}')" in src

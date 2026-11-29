@@ -43,7 +43,9 @@ from amphionlive1 import model as dx  # noqa: E402
 from amphionlive1.yield_head import (CausalAudioYieldHead, audio_yield_is_banded, default_yield_readout,  # noqa: E402
                                      readout_yield_logits, validate_audio_yield_checkpoint)
 
-logger = init_logger(__name__)
+# Under "vllm.": vLLM's logging config only gives the "vllm" logger a handler, so a plain __name__ logger in the worker
+# is silent (on 11-28 the "thinker loaded" line below never showed).
+logger = init_logger(f'vllm.{__name__}')
 
 _LM_ARCH = 'Qwen3_5ForCausalLM'
 _LM_CLASS = 'vllm.model_executor.models.qwen3_5'
@@ -126,6 +128,11 @@ class AmphionLiveThinker(nn.Module, HasInnerState, IsHybrid):
         # vLLM-Omni AR runner contract (as NemotronVoiceChat): we replace every position's embedding and read every
         # step's hidden state.
         self.have_multimodal_outputs = True
+        # forward returns the backbone's hidden-state tensor and the multimodal outputs come from postprocess after it
+        # (as BreezeTTS / the Qwen3-Omni talker declare). Without this the Omni runner treats the forward as structured
+        # output and drops FULL CUDA graphs; with no compiled submodule there is no PIECEWISE either, so on 11-28 the
+        # backbone ran eager ("Skipping encoder and decoder CUDA graph capture").
+        self.mrv2_forward_returns_tensor = True
         self.has_preprocess = True
         self.has_postprocess = True
         self.requires_full_prefix_cached_hidden_states = False
@@ -320,4 +327,15 @@ class AmphionLiveThinker(nn.Module, HasInnerState, IsHybrid):
         self.__dict__['_encoder'] = encoder
         logger.info('AmphionLive thinker loaded: %d LM tensors, heads %s, encoder %s', len(loaded),
                     sorted(states), self.section['encoder_path'])
+        self._log_compile_state()
         return loaded
+
+    def _log_compile_state(self) -> None:
+        """Which @support_torch_compile modules are active: PIECEWISE graphs need one (11-28: none was, cause open)."""
+        from vllm.compilation.wrapper import TorchCompileWithNoGuardsWrapper
+        wrapped = [(name or '<root>', bool(getattr(m, 'do_not_compile', True))) for name, m in self.named_modules()
+                   if isinstance(m, TorchCompileWithNoGuardsWrapper)]
+        cc = self.vllm_config.compilation_config
+        logger.info('AmphionLive thinker compile: mode %s, cudagraph_mode %s, compiled modules %s, not compiled %s',
+                    getattr(cc, 'mode', None), getattr(cc, 'cudagraph_mode', None),
+                    [n for n, off in wrapped if not off], [n for n, off in wrapped if off])
