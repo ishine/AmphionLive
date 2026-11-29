@@ -33,6 +33,8 @@ def fake_checkpoint(root: Path, *, lora=True) -> Path:
     else:
         torch.save({}, c / 'lm.pt')
     (c / 'duplex_config.json').write_text(json.dumps(meta))
+    # what the v42 release's train_config.yaml says; the live launch overrides speech_delay_frames with 0
+    (c / 'train_config.yaml').write_text('header_frames: 0\ntalker_number_words: true\nspeech_delay_frames: 1\n')
     return c
 
 
@@ -49,13 +51,51 @@ def test_build_links_mimo_and_writes_the_stage_configs(tmp_path):
     a = t['amphionlive']
     assert a['checkpoint'] == str(ckpt) and a['thinker_weights'] == 'lora.pt'
     assert a['thinker_lora'] == {'rank': 64, 'alpha': 128} and a['thinker_base'] == 'pretrained'
-    assert a['speech_delay_frames'] == 3 and a['call_after_reply'] is True and a['att_context_size'] == [56, 1]
+    assert a['call_after_reply'] is True and a['att_context_size'] == [56, 1]
+    # run settings as batched_server resolves them (train_config.yaml), not duplex_config.json's 3
+    assert (a['speech_delay_frames'], a['header_frames'], a['talker_number_words']) == (1, 0, True)
+    assert a['run_settings_source'].endswith('train_config.yaml')
     assert a['mimo_path'] == str(mimo)
     assert (out / 'thinker/model-00001-of-00002.safetensors').resolve() == (mimo / 'model-00001-of-00002.safetensors')
     assert (out / 'thinker/chat_template.jinja').is_symlink() and not (out / 'thinker/README.md').exists()
     assert (out / 'talker').resolve() == dots.resolve()
     # building again over the same links is fine (idempotent)
     P.build(out, mimo_path=mimo, checkpoint=ckpt, encoder_path=tmp_path / 'enc.nemo', dots_path=dots, cfg=cfg)
+
+
+def test_run_settings_follow_the_live_launch_flags(tmp_path):
+    # 11-28: the packaged config said speech_delay_frames 1 while 8767 runs with --speech-delay-frames 0.
+    ckpt = fake_checkpoint(tmp_path)
+    run = P.run_section({}, ckpt, speech_delay_frames='0')
+    assert (run['speech_delay_frames'], run['header_frames'], run['talker_number_words']) == (0, 0, True)
+    assert 'command line (speech_delay_frames)' in run['run_settings_source']
+    a = P.amphion_section({}, ckpt, tmp_path / 'e.nemo', tmp_path / 'MiMo', run=run)
+    assert a['speech_delay_frames'] == 0
+    (ckpt / 'serving.yaml').write_text('speech_delay_frames: 2\n')       # a bundle override, below the flag
+    assert P.run_section({}, ckpt)['speech_delay_frames'] == 2
+    assert P.run_section({}, ckpt, speech_delay_frames='0')['speech_delay_frames'] == 0
+    with pytest.raises(ValueError):
+        P.run_section({}, ckpt, speech_delay_frames='3')
+    with pytest.raises(TypeError):
+        P.run_section({}, ckpt, ode_steps='10')
+
+
+def test_without_train_config_the_model_yaml_decides(tmp_path):
+    ckpt = fake_checkpoint(tmp_path)
+    (ckpt / 'train_config.yaml').unlink()
+    assert P.run_section({'speech_delay_frames': 1}, ckpt)['speech_delay_frames'] == 1
+    assert P.run_section({}, ckpt)['speech_delay_frames'] == 2              # batched_server's default
+
+
+def test_cli_passes_the_run_flags(tmp_path):
+    mimo, ckpt = fake_mimo(tmp_path), fake_checkpoint(tmp_path)
+    cfg_dir = tmp_path / 'model_serving' / 'config'
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / 'model.yaml').write_text(f'mimo_path: {mimo}\nencoder_path: {tmp_path / "enc.nemo"}\n')
+    out = tmp_path / 'served'
+    P.main(['--config', str(cfg_dir / 'model.yaml'), '--checkpoint', str(ckpt), '--out', str(out),
+            '--speech-delay-frames', '0'])
+    assert json.loads((out / 'thinker/config.json').read_text())['amphionlive']['speech_delay_frames'] == 0
 
 
 def test_full_lm_checkpoint_needs_no_lora_settings(tmp_path):

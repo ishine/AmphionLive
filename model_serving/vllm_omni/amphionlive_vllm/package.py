@@ -1,7 +1,8 @@
 """Build the directory ``vllm serve`` is pointed at, from the three base models and a FlexiSLM checkpoint, without
 copying any weights (symlinks; the LoRA merge happens when the Thinker stage loads).
 
-    python -m amphionlive_vllm.package --config ../config/model.yaml --checkpoint /path/to/checkpoint --out /data/al-served
+    python -m amphionlive_vllm.package --config ../config/model.yaml --checkpoint /path/to/checkpoint --out /data/al-served \
+        --speech-delay-frames 0          # the run settings flags of batched_server: pass what its launch passes
 
 Layout (each vLLM-Omni stage reads its own subdirectory, ``model_subdir`` in ``pipeline.py``)::
 
@@ -18,11 +19,15 @@ import argparse
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
-from . import MODEL_TYPE, ROOT_ARCH, THINKER_ARCH
+from . import MODEL_TYPE, ROOT_ARCH, THINKER_ARCH, ensure_serving_path
 from .weights import checkpoint_metadata
+
+RUN_FLAGS = {'speech_delay_frames': ('auto', '0', '1', '2'), 'header_frames': ('auto', '0', '1', 'full'),
+             'talker_number_words': ('auto', 'on', 'off')}
 
 MIMO_LINK_SUFFIXES = ('.safetensors', '.json', '.txt', '.model', '.jinja', '.py')
 # copied and rewritten rather than linked
@@ -34,8 +39,29 @@ def resolve(path: str, base: Path) -> Path:
     return p if p.is_absolute() else (base / p).resolve()
 
 
-def amphion_section(cfg: dict, checkpoint: Path, encoder_path: Path, mimo_path: Path) -> dict:
-    """What AmphionLiveThinker needs beyond MiMo's own config. Same defaults as amphionlive1.model.load_model."""
+def run_section(cfg: dict, checkpoint: Path, *, config: str = '', **flags: str) -> dict:
+    """``header_frames``, ``talker_number_words``, ``speech_delay_frames`` exactly as ``batched_server`` resolves them
+    (``amphionlive1.run_settings``): the run's ``train_config.yaml`` (else ``cfg``), the checkpoint's ``serving.yaml``,
+    then the explicit flags (``RUN_FLAGS``, default ``auto``). Not the checkpoint's ``duplex_config.json``: the server
+    does not read its run settings from there."""
+    unknown = set(flags) - set(RUN_FLAGS)
+    if unknown:
+        raise TypeError(f'unknown run settings {sorted(unknown)}')
+    for key, value in flags.items():
+        if value not in RUN_FLAGS[key]:
+            raise ValueError(f'{key} must be one of {RUN_FLAGS[key]}, got {value!r}')
+    ensure_serving_path()
+    from amphionlive1.run_settings import run_settings
+    args = SimpleNamespace(checkpoint=str(checkpoint), config=str(config),
+                           **{k: flags.get(k, 'auto') for k in RUN_FLAGS})
+    settings, source = run_settings(args, cfg)
+    return dict(settings, run_settings_source=source)
+
+
+def amphion_section(cfg: dict, checkpoint: Path, encoder_path: Path, mimo_path: Path,
+                    run: dict | None = None) -> dict:
+    """What AmphionLiveThinker needs beyond MiMo's own config. Same defaults as amphionlive1.model.load_model; the
+    run settings as ``run_section`` (pass its result to keep the flags)."""
     meta = checkpoint_metadata(checkpoint)
     has_lm = (checkpoint / 'lm.pt').is_file()
     if not has_lm and not (meta.get('thinker_lora') and (checkpoint / 'lora.pt').is_file()):
@@ -51,12 +77,12 @@ def amphion_section(cfg: dict, checkpoint: Path, encoder_path: Path, mimo_path: 
         'encoder_prime_frames': int(cfg.get('encoder_prime_frames', 76)),
         'fusion_dim': int(cfg.get('fusion_dim', 1024)),
         'fusion_window_frames': int(cfg.get('fusion_window_frames', 38)),
-        'speech_delay_frames': int(meta.get('speech_delay_frames', cfg.get('speech_delay_frames', 2))),
         'call_after_reply': bool(meta.get('fused_call_after_reply')),
         'frame_ms': 80,
         'input_sample_rate': 16000,
         'thinker_weights': 'lm.pt' if has_lm else 'lora.pt',
     }
+    out.update(run if run is not None else run_section(cfg, checkpoint))
     if not has_lm:
         out['thinker_lora'] = {k: meta['thinker_lora'][k] for k in ('rank', 'alpha')}
         if cfg.get('thinker_base'):
@@ -89,9 +115,9 @@ def _link(src: Path, dst: Path) -> None:
 
 
 def build(out: Path, *, mimo_path: Path, checkpoint: Path, encoder_path: Path, dots_path: Path | None,
-          cfg: dict) -> dict:
+          cfg: dict, run: dict | None = None) -> dict:
     out, mimo_path, checkpoint = Path(out), Path(mimo_path), Path(checkpoint)
-    section = amphion_section(cfg, checkpoint, Path(encoder_path), mimo_path)
+    section = amphion_section(cfg, checkpoint, Path(encoder_path), mimo_path, run=run)
     mimo = json.loads((mimo_path / 'config.json').read_text())
     thinker = out / 'thinker'
     thinker.mkdir(parents=True, exist_ok=True)
@@ -111,13 +137,18 @@ def main(argv=None) -> None:
     ap.add_argument('--config', type=Path, required=True, help='model_serving/config/model.yaml')
     ap.add_argument('--checkpoint', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
+    for key, choices in RUN_FLAGS.items():
+        ap.add_argument('--' + key.replace('_', '-'), choices=choices, default='auto',
+                        help="as batched_server's flag of the same name (the live launch passes --speech-delay-frames 0)")
     a = ap.parse_args(argv)
     cfg = yaml.safe_load(a.config.read_text())
     base = a.config.resolve().parents[1]          # relative paths in model.yaml are read from model_serving/
-    build(a.out, mimo_path=resolve(cfg['mimo_path'], base), checkpoint=a.checkpoint.resolve(),
+    checkpoint = a.checkpoint.resolve()
+    run = run_section(cfg, checkpoint, config=str(a.config), **{k: getattr(a, k) for k in RUN_FLAGS})
+    build(a.out, mimo_path=resolve(cfg['mimo_path'], base), checkpoint=checkpoint,
           encoder_path=resolve(cfg['encoder_path'], base),
-          dots_path=resolve(cfg['dots_path'], base) if cfg.get('dots_path') else None, cfg=cfg)
-    print(f'wrote {a.out}')
+          dots_path=resolve(cfg['dots_path'], base) if cfg.get('dots_path') else None, cfg=cfg, run=run)
+    print(f'wrote {a.out} (run settings {({k: run[k] for k in RUN_FLAGS})} from {run["run_settings_source"]})')
 
 
 if __name__ == '__main__':
