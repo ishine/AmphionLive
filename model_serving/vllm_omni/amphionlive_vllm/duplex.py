@@ -105,8 +105,8 @@ class AmphionLiveDuplexPlugin(DuplexModelPlugin):
         meta = dict(segment_output_metadata)
         meta['al_text_token_ids'] = list(segment_token_ids)
         meta['duplex_direct_response'] = True
-        # data_plane.AmphionLiveDataPlane projects these ids (pad -> listen, end -> end_of_turn, else text);
-        # mapping to the current protocol's reply.started / reply.done / yield is checked on GPU.
+        # data_plane.AmphionLiveDataPlane projects these ids with the current server's reply framing (pad -> listen,
+        # header -> nothing, reply ids -> text, end -> end_of_turn); yield / tool_call events are not mapped yet.
         return DuplexOutputDecision(action=DuplexOutputAction.DIRECT_RESPONSE, metadata=meta,
                                     final_output_type='text')
 
@@ -134,6 +134,8 @@ class AmphionLiveDuplexPlugin(DuplexModelPlugin):
         text = layout.system_text(mode, (), language=runtime['language'], instructions=runtime['instructions'])
         runtime['al_prompt_token_ids'] = layout.system_ids(text, tools=mode == 'delegation')
         runtime['al_pad_id'] = int(self._tok.pad_token_id)
+        # The reply header the Thinker writes after <|im_start|> (not reply text; see reply_framing.py).
+        runtime['al_header_ids'] = [int(i) for i in layout.header_ids]
         runtime['al_max_model_len'] = int(model_config.max_model_len)
         self.data_plane.configure_runtime(runtime, tokenizer=self._tok)
         return runtime

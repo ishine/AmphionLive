@@ -1,9 +1,10 @@
 """Output projection for amphionlive1's frame-locked thinker channel (Phase 1: text only).
 
 The thinker emits one token per 80 ms frame. ``decide_output`` copies the segment's token ids into
-``al_text_token_ids``; this data plane turns the newest one into the duplex runtime's internal events:
-pad -> listen, end-of-turn token -> end_of_turn, anything else -> a text delta. Audio (the dots.tts talker)
-joins in Phase 2, the same way NemotronVoiceChat's Stage-2 audio does.
+``al_text_token_ids``; this data plane turns the newest one into the duplex runtime's internal events with the current
+server's reply framing (``reply_framing.ReplyFraming``): pad -> listen, the assistant header after ``<|im_start|>`` ->
+nothing, the reply's own ids -> text deltas of their joint decode, end-of-turn token -> end_of_turn. Audio (the
+dots.tts talker) joins in Phase 2, the same way NemotronVoiceChat's Stage-2 audio does.
 """
 
 from __future__ import annotations
@@ -16,11 +17,14 @@ from vllm_omni.engine.duplex.contracts import duplex_resource_request_belongs_to
 from vllm_omni.engine.duplex.plugin import DuplexDataPlane, EncodeAudio
 from vllm_omni.outputs.duplex import get_duplex_output_decision
 
+from .reply_framing import END, LISTEN, ReplyFraming
+
 
 @dataclass(slots=True)
 class _RequestState:
     frames: int = 0
     terminal: bool = False
+    framing: ReplyFraming | None = None
 
 
 def _ints(value: object) -> list[int]:
@@ -69,19 +73,36 @@ class AmphionLiveDataPlane(DuplexDataPlane):
         self._tokenizer: Any | None = None
         self._pad_id: int | None = None
         self._end_ids: frozenset[int] = frozenset()
+        self._header_ids: tuple[int, ...] = ()
 
     def configure_runtime(self, runtime_config: Mapping[str, object], *, tokenizer: Any) -> None:
         try:
             pad_id = int(runtime_config['al_pad_id'])
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError('amphionlive1 data plane requires al_pad_id') from exc
+        try:
+            header_ids = tuple(int(i) for i in runtime_config['al_header_ids'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError('amphionlive1 data plane requires al_header_ids (layout.header_ids)') from exc
+        im_start = (tokenizer.convert_tokens_to_ids('<|im_start|>')
+                    if hasattr(tokenizer, 'convert_tokens_to_ids') else None)
+        if not header_ids or (isinstance(im_start, int) and header_ids[0] != im_start):
+            raise ValueError(f'al_header_ids must start with <|im_start|> ({im_start}), got {header_ids}')
         end_ids = frozenset(i for i in (getattr(tokenizer, 'eos_token_id', None),
                                         tokenizer.convert_tokens_to_ids('<|im_end|>')
                                         if hasattr(tokenizer, 'convert_tokens_to_ids') else None)
                             if isinstance(i, int) and i >= 0 and i != getattr(tokenizer, 'unk_token_id', None))
-        if self._pad_id is not None and (self._pad_id, self._end_ids) != (pad_id, end_ids):
+        contract = (pad_id, end_ids, header_ids)
+        if self._pad_id is not None and (self._pad_id, self._end_ids, self._header_ids) != contract:
             raise ValueError('amphionlive1 data plane is engine-scoped: a later session resolved a different token contract')
-        self._pad_id, self._end_ids, self._tokenizer = pad_id, end_ids, tokenizer
+        self._pad_id, self._end_ids, self._header_ids, self._tokenizer = pad_id, end_ids, header_ids, tokenizer
+
+    def _framing(self, state: _RequestState) -> ReplyFraming:
+        if state.framing is None:
+            tok = self._tokenizer
+            state.framing = ReplyFraming(pad=self._pad_id, end_ids=self._end_ids, header_ids=self._header_ids,
+                                         decode=lambda ids: str(tok.decode(ids, skip_special_tokens=True)))
+        return state.framing
 
     # ---- request / session bookkeeping
 
@@ -125,17 +146,17 @@ class AmphionLiveDataPlane(DuplexDataPlane):
         if not ids and completion is not None:
             ids = _ints(getattr(completion, 'token_ids', None))
         modalities = {m.lower() for m in (getattr(context, 'modalities', None) or ('text', 'audio'))}
+        framing = self._framing(state)
         for token_id in ids[-1:]:                      # frame-locked: the newest token is this frame's
             state.frames += 1
-            if token_id == self._pad_id:
-                yield {'stage_role': 'llm', 'is_listen': True, 'model_listen': True, 'listen_source': 'model_listen',
-                       'data_plane_request_id': request_id, 'end_of_turn': False}
-            elif token_id in self._end_ids:
-                yield {'stage_role': 'llm', 'is_listen': False, 'data_plane_request_id': request_id,
-                       'text': '', 'end_of_turn': True}
-            elif 'text' in modalities:
-                text = str(self._tokenizer.decode([token_id], skip_special_tokens=True))
-                if text:
+            for kind, text in framing.feed(token_id):
+                if kind == LISTEN:
+                    yield {'stage_role': 'llm', 'is_listen': True, 'model_listen': True,
+                           'listen_source': 'model_listen', 'data_plane_request_id': request_id, 'end_of_turn': False}
+                elif kind == END:
+                    yield {'stage_role': 'llm', 'is_listen': False, 'data_plane_request_id': request_id,
+                           'text': '', 'end_of_turn': True}
+                elif 'text' in modalities:
                     yield {'stage_role': 'llm', 'is_listen': False, 'data_plane_request_id': request_id,
                            'text': text, 'end_of_turn': False}
 
