@@ -147,7 +147,9 @@ def build(p: DeployParams, profile: str = 'thinker') -> dict:
         # the Phase-2 pipeline (two stages) registers as amphionlive1_speech
         'pipeline': 'amphionlive1_speech' if full else 'amphionlive1',
         'session_mode': 'duplex',
-        'duplex_session': {'max_sessions': p.max_sessions, 'idle_ttl_s': 300, 'warmup_frames': 2},
+        # vLLM-Omni's startup warmup holds every client until it sees response.output_audio.delta (up to 150 s);
+        # the thinker profile writes no audio, so it would always hold them that long. Only the full profile warms up.
+        'duplex_session': {'max_sessions': p.max_sessions, 'idle_ttl_s': 300, 'warmup_frames': 2 if full else 0},
     }
     if full:
         out['async_chunk'] = True

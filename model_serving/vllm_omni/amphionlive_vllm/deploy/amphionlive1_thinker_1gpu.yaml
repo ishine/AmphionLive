@@ -7,7 +7,7 @@ session_mode: duplex
 duplex_session:
   max_sessions: 16
   idle_ttl_s: 300
-  warmup_frames: 2
+  warmup_frames: 0
 stages:
 - stage_id: 0
   max_num_seqs: 16

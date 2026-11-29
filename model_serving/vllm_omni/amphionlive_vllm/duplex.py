@@ -27,6 +27,7 @@ import numpy as np
 
 from . import ensure_serving_path
 from .append_plan import AppendState
+from .slots import FRAME_SAMPLES
 
 logger = init_logger(__name__)
 
@@ -63,6 +64,10 @@ def capabilities(max_sessions: int) -> DuplexCapabilities:
 
 class AmphionLiveDuplexPlugin(DuplexModelPlugin):
     plugin_id = 'amphionlive1'
+    #: One silence unit (startup warmup, turn continuation) is one 80 ms frame at 16 kHz: ``plan_append`` takes exactly
+    #: that (``decode_pcm_f32le(exact_frame=True)``); the framework default is 16000 samples.
+    silence_continuation_samples = FRAME_SAMPLES
+    silence_continuation_sample_rate_hz = 16000
 
     def __init__(self, encode_audio) -> None:
         super().__init__(encode_audio)
